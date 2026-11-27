@@ -45,6 +45,8 @@ export interface EndpointModelMetadata {
 export interface RawDiscoveredModel {
   id: string;
   name?: string;
+  /** Canonical model this entry is an alias of (e.g. a proxy's synthetic alias). */
+  aliasOf?: string;
   description?: string;
   created?: number;
   ownedBy?: string;

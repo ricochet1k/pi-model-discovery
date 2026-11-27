@@ -40,6 +40,13 @@ interface OpenAIModelEntry {
   pool_size?: unknown;
   rateLimitRpm?: unknown;
   rate_limit_rpm?: unknown;
+  // Endpoint-declared context. Probed rather than guessed: llama-swap reports
+  // meta.llamaswap.n_ctx, proxycache re-exposes it as n_ctx, vLLM as
+  // max_model_len.
+  n_ctx?: unknown;
+  max_model_len?: unknown;
+  meta?: unknown;
+  alias_of?: unknown;
 }
 
 interface OpenAIModelsResponse {
@@ -141,6 +148,29 @@ function readPositiveIntegerish(value: unknown): number | undefined {
   if (typeof value !== "string") return undefined;
   const parsed = Number(value.trim());
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+const LOCAL_SERVER_OWNERS = new Set(["llama-swap", "llamacpp", "llama.cpp", "backend", "synthetic", "proxycache"]);
+
+function readLlamaSwapMeta(entry: OpenAIModelEntry): Record<string, unknown> | undefined {
+  if (!isRecord(entry.meta) || !isRecord(entry.meta.llamaswap)) return undefined;
+  return entry.meta.llamaswap;
+}
+
+/** Context the endpoint actually serves, not the model's training context. */
+function readEndpointContextWindow(entry: OpenAIModelEntry): number | undefined {
+  const llamaswap = readLlamaSwapMeta(entry);
+  return (
+    readPositiveIntegerish(llamaswap?.n_ctx) ??
+    readPositiveIntegerish(entry.n_ctx) ??
+    readPositiveIntegerish(isRecord(entry.meta) ? entry.meta.n_ctx : undefined) ??
+    readPositiveIntegerish(entry.max_model_len)
+  );
+}
+
+function isLocalLlamaServer(entry: OpenAIModelEntry): boolean {
+  if (readLlamaSwapMeta(entry)) return true;
+  return typeof entry.owned_by === "string" && LOCAL_SERVER_OWNERS.has(entry.owned_by.toLowerCase());
 }
 
 function mergeDefaults(...defaults: Array<DiscoveryDefaults | undefined>): DiscoveryDefaults | undefined {
@@ -392,8 +422,21 @@ function parseOpenAIModelEntries(entries: OpenAIModelEntry[], responseBaseUrl?: 
     const tags = readTags(entry.tags);
     if (tags) model.tags = tags;
     const cloudflareProperties = readCloudflareProperties(entry.properties);
-    const defaults = mergeDefaults(readSupportsDefaults(entry.supports), cloudflareProperties.defaults);
-    if (defaults) model.defaults = defaults;
+    let defaults = mergeDefaults(readSupportsDefaults(entry.supports), cloudflareProperties.defaults);
+    // Trust the context the endpoint advertises. Without this, catalog
+    // enrichment fills the field from a hosted model of the same name: a local
+    // 262k build would inherit a 1M context window it cannot serve.
+    const endpointContextWindow = readEndpointContextWindow(entry);
+    if (endpointContextWindow !== undefined) {
+      defaults = { ...(defaults ?? {}), contextWindow: endpointContextWindow };
+      // Local servers clamp generation to the remaining context, and pi's own
+      // llama.cpp provider uses contextWindow for maxTokens too. Do the same so
+      // a local model is not capped at pi's 16k default.
+      if (isLocalLlamaServer(entry)) defaults.maxTokens = endpointContextWindow;
+    }
+    if (defaults && Object.keys(defaults).length > 0) model.defaults = defaults;
+    const aliasOf = readStringValue(entry.alias_of);
+    if (aliasOf) model.aliasOf = aliasOf;
     const catalogLookupIds = readCatalogLookupIds(entry, id);
     if (catalogLookupIds) model.catalogLookupIds = catalogLookupIds;
     const endpointPricing = readEndpointPricing(entry);
@@ -417,9 +460,34 @@ function filterAndDedupeModels(models: RawDiscoveredModel[], provider: ProviderC
   return filtered;
 }
 
+/**
+ * Mark synthetic prefix aliases (proxycache emits e.g. "inkling" for
+ * "inkling-2-mini") with the canonical model they resolve to, so enrichment can
+ * copy the canonical metadata instead of falling back to catalog defaults.
+ * Entries that declare `alias_of` explicitly win; prefix matching is the
+ * fallback for older proxies.
+ */
+function annotateSyntheticAliases(models: RawDiscoveredModel[]): RawDiscoveredModel[] {
+  const canonical = models.filter((model) => model.ownedBy?.toLowerCase() !== "synthetic");
+  for (const model of models) {
+    if (model.aliasOf || model.ownedBy?.toLowerCase() !== "synthetic") continue;
+    const matches = canonical.filter((candidate) => candidate.id.startsWith(model.id));
+    if (matches.length === 0) continue;
+    matches.sort(
+      (a, b) =>
+        (a.defaults?.contextWindow ?? Number.MAX_SAFE_INTEGER) - (b.defaults?.contextWindow ?? Number.MAX_SAFE_INTEGER) ||
+        a.id.localeCompare(b.id),
+    );
+    model.aliasOf = matches[0].id;
+  }
+  return models;
+}
+
 export function parseOpenAIModelsResponse(payload: OpenAIModelsResponse, provider: ProviderConfigEntry): RawDiscoveredModel[] {
   const responseBaseUrl = readStringValue(payload.base_url);
-  return filterAndDedupeModels(parseOpenAIModelEntries(readModelEntries(payload), responseBaseUrl), provider);
+  return annotateSyntheticAliases(
+    filterAndDedupeModels(parseOpenAIModelEntries(readModelEntries(payload), responseBaseUrl), provider),
+  );
 }
 
 export async function discoverOpenAICompat(provider: ProviderConfigEntry): Promise<RawDiscoveredModel[]> {

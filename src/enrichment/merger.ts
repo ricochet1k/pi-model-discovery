@@ -452,6 +452,48 @@ export function resolveModelsDevDefaults(
   return modelsDevDefaults(provider, rawModel, modelsDevLookup, catalogIdentityIndex);
 }
 
+/**
+ * Alias models (proxycache's synthetic prefix aliases) describe the same weights
+ * as their canonical model, so they must expose the same capabilities. Copy the
+ * enriched canonical fields after enrichment, when catalog and models.json
+ * defaults have already been resolved.
+ */
+function propagateAliasMetadata(rawModels: RawDiscoveredModel[], models: DiscoveredModel[]): DiscoveredModel[] {
+  const rawById = new Map(rawModels.map((model) => [model.id, model]));
+  const modelById = new Map(models.map((model) => [model.id, model]));
+  return models.map((model) => {
+    const aliasOf = rawById.get(model.id)?.aliasOf;
+    if (!aliasOf) return model;
+    const canonical = modelById.get(aliasOf);
+    if (!canonical) return model;
+
+    const next: DiscoveredModel = {
+      ...model,
+      reasoning: canonical.reasoning,
+      input: [...canonical.input],
+      contextWindow: canonical.contextWindow,
+      maxTokens: canonical.maxTokens,
+      cost: { ...canonical.cost },
+    };
+    if (canonical.output !== undefined) next.output = [...canonical.output];
+    if (canonical.capabilities !== undefined) next.capabilities = { ...canonical.capabilities };
+    if (canonical.compat !== undefined) next.compat = { ...canonical.compat };
+    if (canonical.thinkingLevelMap !== undefined) next.thinkingLevelMap = { ...canonical.thinkingLevelMap };
+    next.sources = { ...next.sources, aliasOf: true };
+    next.capabilityProvenance = {
+      ...next.capabilityProvenance,
+      reasoning: `aliasOf:${aliasOf}`,
+      input: `aliasOf:${aliasOf}`,
+      contextWindow: `aliasOf:${aliasOf}`,
+      maxTokens: `aliasOf:${aliasOf}`,
+      cost: `aliasOf:${aliasOf}`,
+      ...(canonical.compat !== undefined ? { compat: `aliasOf:${aliasOf}` } : {}),
+      ...(canonical.thinkingLevelMap !== undefined ? { thinkingLevelMap: `aliasOf:${aliasOf}` } : {}),
+    };
+    return next;
+  });
+}
+
 export function enrichProviderModels(
   provider: ProviderConfigEntry,
   rawModels: RawDiscoveredModel[],
@@ -499,7 +541,7 @@ export function enrichProviderModels(
     model = { ...model, id: rawModel.id, sources: { ...model.sources, dynamic: true } };
     return model;
   });
-  return classifyFreeModels(enriched, {
+  return classifyFreeModels(propagateAliasMetadata(rawModels, enriched), {
     providerId: provider.id,
     wholeProviderFree: getBuiltInProviderProfile(provider.id)?.allDiscoveredModelsFree,
   });

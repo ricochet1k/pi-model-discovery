@@ -17,6 +17,7 @@
 - Auto-imports eligible provider definitions from `agent/models.json` and active API-key credentials from `agent/auth.json`.
 - Uses built-in read-only discovery profiles for supported auth-only providers such as NVIDIA, Cloudflare Workers AI, Cerebras, Qwen, Xiaomi, Cline, and Kilo.
 - Discovers OpenAI-compatible, Ollama, Anthropic-compatible, OpenAI Responses, LM Studio, llama.cpp, and static provider catalogs.
+- Uses the context window the endpoint actually serves (`meta.llamaswap.n_ctx`, `n_ctx`, `max_model_len`) instead of a catalog value for a hosted model of the same name, and lets proxy-generated aliases inherit the canonical model's metadata.
 - Enriches discovered models with metadata from supported catalog sources and preserves free/paid classification as best-effort metadata.
 - Registers cached models synchronously on startup/reload, then refreshes stale providers in the background.
 - Writes optional debug logs only to `debug/debug.log` under this extension directory when `debug` is enabled.

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Discovery reads the context window the endpoint actually serves: `meta.llamaswap.n_ctx` (llama-swap), top-level `n_ctx` (proxycache), and `max_model_len` (vLLM). For local llama-server endpoints this also sets `maxTokens`, matching Pi's built-in llama.cpp provider, so models are not capped at Pi's 16k output default. Previously the field was left to catalog enrichment, so a local 262k build could inherit the 1M context of its hosted namesake.
+- Synthetic alias entries (e.g. proxycache's `inkling` for `inkling-2-mini`) inherit the canonical model's enriched metadata — reasoning, input modalities, context/max tokens, compat and thinking-level map. Explicit `alias_of` wins; prefix matching is the fallback.
+
+### Fixed
+- `tsconfig.json` pointed `typeRoots` and `paths` at sibling checkouts (`../pi-mcp-adapter`, `../pi-agent-router`) that only exist in the upstream author's workspace, so `npm run typecheck`/`build` failed on a clean clone.
+
 ## [0.3.0] - 2026-07-03
 
 ### Added
